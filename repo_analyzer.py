@@ -3,7 +3,7 @@ import sys
 import re
 import requests
 import base64
-from litellm import completion
+import json
 
 def setup_api():
     print("*" * 70)
@@ -21,17 +21,17 @@ def setup_api():
         print("Exiting...")
         sys.exit(0)
         
-    model = ""
+    provider = ""
     api_key_env = ""
     
     if choice == '1':
-        model = "gpt-4o"
+        provider = "openai"
         api_key_env = "OPENAI_API_KEY"
     elif choice == '2':
-        model = "gemini/gemini-1.5-pro-latest"
+        provider = "gemini"
         api_key_env = "GEMINI_API_KEY"
     elif choice == '3':
-        model = "claude-3-haiku-20240307"
+        provider = "anthropic"
         api_key_env = "ANTHROPIC_API_KEY"
     else:
         print("Invalid choice. Exiting...")
@@ -44,10 +44,7 @@ def setup_api():
             print("No API key provided. Exiting...")
             sys.exit(1)
             
-        # Set it in the environment so litellm can find it automatically
-        os.environ[api_key_env] = api_key
-        
-    return model
+    return provider, api_key
 
 def parse_github_url(url):
     match = re.search(r'github\.com/([^/]+)/([^/]+)', url)
@@ -90,8 +87,8 @@ def fetch_repo_data(owner, repo):
         "readme": readme_content
     }
 
-def analyze_repository(model_name, repo_data):
-    print(f"\nAnalyzing repository using {model_name}... Please wait.")
+def analyze_repository(provider, api_key, repo_data):
+    print(f"\nAnalyzing repository using {provider.capitalize()} AI... Please wait.")
     
     stars = repo_data['metadata'].get('stargazers_count', 0)
     forks = repo_data['metadata'].get('forks_count', 0)
@@ -129,24 +126,66 @@ def analyze_repository(model_name, repo_data):
     """
     
     try:
-        response = completion(
-            model=model_name, 
-            messages=[{"role": "user", "content": prompt}]
-        )
+        if provider == "openai":
+            response = requests.post(
+                "https://api.openai.com/v1/chat/completions",
+                headers={"Authorization": f"Bearer {api_key}", "Content-Type": "application/json"},
+                json={
+                    "model": "gpt-4o",
+                    "messages": [{"role": "user", "content": prompt}]
+                }
+            )
+            response.raise_for_status()
+            result_text = response.json()['choices'][0]['message']['content']
+
+        elif provider == "gemini":
+            response = requests.post(
+                f"https://generativelanguage.googleapis.com/v1beta/models/gemini-1.5-pro:generateContent?key={api_key}",
+                headers={"Content-Type": "application/json"},
+                json={
+                    "contents": [{"parts": [{"text": prompt}]}]
+                }
+            )
+            response.raise_for_status()
+            result_text = response.json()['candidates'][0]['content']['parts'][0]['text']
+
+        elif provider == "anthropic":
+            response = requests.post(
+                "https://api.anthropic.com/v1/messages",
+                headers={
+                    "x-api-key": api_key, 
+                    "anthropic-version": "2023-06-01", 
+                    "content-type": "application/json"
+                },
+                json={
+                    "model": "claude-3-haiku-20240307",
+                    "max_tokens": 4096,
+                    "messages": [{"role": "user", "content": prompt}]
+                }
+            )
+            response.raise_for_status()
+            result_text = response.json()['content'][0]['text']
+
         print("\n" + "="*60)
         print("               REPOSITORY ANALYSIS REPORT")
         print("="*60)
-        print(response.choices[0].message.content)
+        print(result_text)
         print("="*60)
-    except Exception as e:
+        
+    except requests.exceptions.HTTPError as e:
         print("\n" + "!"*60)
         print("An error occurred while communicating with the AI API:")
-        print(str(e))
-        print("Please check your API key and internet connection, or try a different provider.")
+        print(f"Status Code: {e.response.status_code}")
+        print(f"Details: {e.response.text}")
+        print("Please check your API key and internet connection.")
+        print("!"*60)
+    except Exception as e:
+        print("\n" + "!"*60)
+        print(f"An unexpected error occurred: {str(e)}")
         print("!"*60)
 
 def main():
-    model_name = setup_api()
+    provider, api_key = setup_api()
     
     while True:
         url = input("\nEnter a GitHub repository URL (or 'quit' to exit): ").strip()
@@ -163,7 +202,7 @@ def main():
             
         repo_data = fetch_repo_data(owner, repo)
         if repo_data:
-            analyze_repository(model_name, repo_data)
+            analyze_repository(provider, api_key, repo_data)
 
 if __name__ == "__main__":
     main()
